@@ -1,6 +1,7 @@
 import hashlib
 import json
 import platform
+import os
 
 from dataclasses import dataclass
 from typing import Any, Optional, Union, cast
@@ -190,7 +191,33 @@ def make_test_spec(
     base_commit = instance["base_commit"]
     problem_statement = instance.get("problem_statement")
     hints_text = instance.get("hints_text")  # Unused
-    test_patch = instance["test_patch"]
+    # test_patch = instance["test_patch"]
+
+
+
+    def get_model_patch(instance_id: str):
+        """
+        Given a JSONL file and an instance_id, return the model_patch.
+        If no match is found, return None.
+        """
+        # file_path = './testcases.jsonl'
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+    
+    # Build full path to the jsonl file in the same directory
+        file_path = os.path.join(base_dir, "testcases.jsonl")
+        with open(file_path, "r") as f:
+            for line in f:
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # skip malformed lines
+                
+                if obj.get("instance_id") == instance_id:
+                    print("It is using my patch")
+                    return obj.get("model_patch")
+        print("It is not getting any thing", instance_id)
+        return instance["test_patch"]
+    test_patch = get_model_patch(instance_id)
 
     def _from_json_or_obj(key: str) -> Any:
         """If key points to string, load with json"""

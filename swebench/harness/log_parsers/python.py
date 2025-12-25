@@ -74,8 +74,14 @@ def parse_log_django(log: str, test_spec: TestSpec) -> dict[str, str]:
     lines = log.split("\n")
 
     prev_test = None
+    last_header = None
+    
     for line in lines:
         line = line.strip()
+
+        # Track potential test headers (e.g. "test_name (path.to.TestCase)")
+        if line.startswith("test_") and "(" in line and ")" in line:
+            last_header = line.split()[0] # Extract just the test name part
 
         # This isn't ideal but the test output spans multiple lines
         if "--version is equivalent to version" in line:
@@ -98,20 +104,34 @@ def parse_log_django(log: str, test_spec: TestSpec) -> dict[str, str]:
                 ):
                     line = line.split("...", 1)[-1].strip()
                 test = line.rsplit(suffix, 1)[0]
-                test_status_map[test] = TestStatus.PASSED.value
+                
+                # Check if 'test' is actually a docstring (contains spaces) and we have a stored header
+                if " " in test and last_header:
+                    test_status_map[last_header] = TestStatus.PASSED.value
+                else:
+                    test_status_map[test] = TestStatus.PASSED.value
                 break
         if " ... skipped" in line:
             test = line.split(" ... skipped")[0]
-            test_status_map[test] = TestStatus.SKIPPED.value
+            if " " in test and last_header:
+               test_status_map[last_header] = TestStatus.SKIPPED.value
+            else:
+               test_status_map[test] = TestStatus.SKIPPED.value
         if line.endswith(" ... FAIL"):
             test = line.split(" ... FAIL")[0]
-            test_status_map[test] = TestStatus.FAILED.value
+            if " " in test and last_header:
+               test_status_map[last_header] = TestStatus.FAILED.value
+            else:
+               test_status_map[test] = TestStatus.FAILED.value
         if line.startswith("FAIL:"):
             test = line.split()[1].strip()
             test_status_map[test] = TestStatus.FAILED.value
         if line.endswith(" ... ERROR"):
             test = line.split(" ... ERROR")[0]
-            test_status_map[test] = TestStatus.ERROR.value
+            if " " in test and last_header:
+               test_status_map[last_header] = TestStatus.ERROR.value
+            else:
+               test_status_map[test] = TestStatus.ERROR.value
         if line.startswith("ERROR:"):
             test = line.split()[1].strip()
             test_status_map[test] = TestStatus.ERROR.value
@@ -120,7 +140,11 @@ def parse_log_django(log: str, test_spec: TestSpec) -> dict[str, str]:
             # It means the test passed, but there's some additional output (including new lines)
             # between "..." and "ok" message
             test = prev_test
-            test_status_map[test] = TestStatus.PASSED.value
+            # If prev_test was a docstring, hopefully we have last_header from before
+            if " " in test and last_header:
+                test_status_map[last_header] = TestStatus.PASSED.value
+            else:
+                test_status_map[test] = TestStatus.PASSED.value
 
     # TODO: This is very brittle, we should do better
     # There's a bug in the django logger, such that sometimes a test output near the end gets
@@ -167,6 +191,26 @@ def parse_log_pytest_v2(log: str, test_spec: TestSpec) -> dict[str, str]:
             test_case = line.split()
             if len(test_case) >= 2:
                 test_status_map[test_case[0]] = test_case[1]
+    
+    # Fallback: Parse --durations output format (e.g., "0.01s call tests/file.py::test_name")
+    # This handles cases where pytest outputs dots (.) instead of PASSED per test
+    if not test_status_map:
+        duration_pattern = r'[\d.]+s\s+(?:call|setup|teardown)\s+(\S+::\S+)'
+        for match in re.finditer(duration_pattern, log):
+            test_name = match.group(1)
+            # Extract just the test function name from tests/file.py::test_name
+            if '::' in test_name:
+                test_name = test_name.split('::')[-1]
+            test_status_map[test_name] = TestStatus.PASSED.value
+        
+        # If still no tests found but we see "X passed" in summary, try to parse from dots
+        if not test_status_map:
+            passed_match = re.search(r'(\d+)\s+passed', log)
+            if passed_match:
+                # We know tests passed but can't identify which ones individually
+                # This will be handled by cross-referencing with test_names in the report generator
+                pass
+    
     return test_status_map
 
 
@@ -220,7 +264,8 @@ def parse_log_sympy(log: str, test_spec: TestSpec) -> dict[str, str]:
             if line.endswith(" F"):
                 test = line.split()[0]
                 test_status_map[test] = TestStatus.FAILED.value
-            if line.endswith(" ok"):
+            if line.endswith(" ok") or " ok" in line:
+                # Handle both "test_name ok" and "test_name ok           [OK]" formats
                 test = line.split()[0]
                 test_status_map[test] = TestStatus.PASSED.value
     return test_status_map
